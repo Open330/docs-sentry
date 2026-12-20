@@ -327,13 +327,10 @@ fn extract_normalized_headings(readme_lower: &str) -> Vec<String> {
             continue;
         }
 
-        if trimmed.starts_with('#') {
-            let heading = trimmed.trim_start_matches('#').trim();
-            if !heading.is_empty() {
-                let normalized = normalize_phrase(heading);
-                if !normalized.is_empty() {
-                    headings.push(normalized);
-                }
+        if let Some(heading) = parse_atx_heading(lines[index]) {
+            let normalized = normalize_phrase(heading);
+            if !normalized.is_empty() {
+                headings.push(normalized);
             }
             index += 1;
             continue;
@@ -378,6 +375,25 @@ fn find_front_matter_end(lines: &[&str], opening_index: usize, delimiter: &str) 
     }
 
     None
+}
+
+fn parse_atx_heading(line: &str) -> Option<&str> {
+    let candidate = line.trim_start_matches(' ');
+    if line.len() - candidate.len() > 3 {
+        return None;
+    }
+
+    let marker_len = candidate.bytes().take_while(|byte| *byte == b'#').count();
+    if !(1..=6).contains(&marker_len) {
+        return None;
+    }
+
+    let body = &candidate[marker_len..];
+    if body.is_empty() || body.starts_with([' ', '\t']) {
+        Some(body.trim())
+    } else {
+        None
+    }
 }
 
 fn parse_opening_fence(trimmed_line: &str) -> Option<FenceSpec> {
@@ -583,6 +599,40 @@ quickstart-for-agents.vercel.app/api/header.svg
 
         let audit = audit_repo(&example_repo(), Some(readme), 70, false);
         assert!(audit.missing_required.contains(&"Features"));
+    }
+
+    #[test]
+    fn atx_does_not_count_hashtags_or_nonbreaking_space_as_markers() {
+        for tag in ["#Features", "##Features", "#\u{a0}Features"] {
+            let readme = format!("{tag}\n## Quick Start\n## Architecture\n## License\n");
+            let audit = audit_repo(&example_repo(), Some(&readme), 70, false);
+            assert_eq!(audit.score, 44, "{tag:?} is not an ATX heading");
+            assert_eq!(audit.missing_required, ["Features"]);
+        }
+    }
+
+    #[test]
+    fn atx_does_not_count_seven_hashes_as_a_heading() {
+        let readme = "## Features\n## Quick Start\n####### Architecture\n## License\n";
+        let audit = audit_repo(&example_repo(), Some(readme), 70, false);
+        assert_eq!(audit.score, 48);
+        assert_eq!(audit.missing_required, ["Architecture"]);
+    }
+
+    #[test]
+    fn atx_does_not_count_hashes_in_indented_code() {
+        let readme = "    ## Features\n\t## License\n\n## Quick Start\n## Architecture\n";
+        let audit = audit_repo(&example_repo(), Some(readme), 70, false);
+        assert_eq!(audit.score, 30);
+        assert_eq!(audit.missing_required, ["Features", "License"]);
+    }
+
+    #[test]
+    fn atx_accepts_three_space_indent_six_levels_and_tab_separators() {
+        let readme = "   ###### Features\n##\tQuick Start\n  ### Architecture ###\n# License\n##\n";
+        let audit = audit_repo(&example_repo(), Some(readme), 70, false);
+        assert_eq!(audit.score, 62);
+        assert!(audit.missing_required.is_empty());
     }
 
     #[test]
